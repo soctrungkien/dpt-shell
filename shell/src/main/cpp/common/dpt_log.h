@@ -39,11 +39,14 @@ inline const char* getThreadName() {
 #endif
 
 #else
+// Release build: info/debug logs are compiled out for stealth, but keep
+// warnings and errors in logcat so a crash in a protected app can be
+// diagnosed (a silent native crash leaves nothing to work with).
 #define DLOGI(...)
 #define DLOGD(...)
-#define DLOGE(...)
-#define DLOGW(...)
-#define DLOGF(...)
+#define DLOGW(...) DLOG(ANDROID_LOG_WARN, __VA_ARGS__)
+#define DLOGE(...) DLOG(ANDROID_LOG_ERROR, __VA_ARGS__)
+#define DLOGF(...) DLOG(ANDROID_LOG_FATAL, __VA_ARGS__)
 
 #define NLOG(...)
 #endif
