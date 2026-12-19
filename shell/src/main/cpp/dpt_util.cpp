@@ -447,7 +447,17 @@ void getCompressedDexesPath(JNIEnv *env, char *outDexZipPath, size_t max_len) {
         if (max_len > 0) outDexZipPath[0] = '\0';
         return;
     }
-    snprintf(outDexZipPath, max_len, "%s/%s/%s", dataDir.c_str(), CACHE_DIR, DEXES_ZIP_NAME);
+    // The extracted zip survives app updates and reinstalls, so tie its name to
+    // the protected dex signature. Reusing a stale zip would load classes from
+    // an older build and miss new ones (for example the real Application class
+    // injected by another patcher), which crashes the app on startup.
+    const std::string &dexSign = g_shell_config.dex_sign;
+    if (!dexSign.empty()) {
+        snprintf(outDexZipPath, max_len, "%s/%s/%s_%s", dataDir.c_str(), CACHE_DIR,
+                 dexSign.substr(0, 16).c_str(), DEXES_ZIP_NAME);
+    } else {
+        snprintf(outDexZipPath, max_len, "%s/%s/%s", dataDir.c_str(), CACHE_DIR, DEXES_ZIP_NAME);
+    }
 }
 
 void getCodeCachePath(JNIEnv *env, char *outCodeCachePath, size_t max_len) {
