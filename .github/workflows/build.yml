@@ -31,3 +31,12 @@ jobs:
         run: chmod +x gradlew
       - name: Building project
         run: ./gradlew build
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dpt-shell-${{ github.run_number }}-${{ github.sha }}
+          path: |
+            executable/
+            shell/build/outputs/apk/
+          if-no-files-found: warn
+          retention-days: 14
