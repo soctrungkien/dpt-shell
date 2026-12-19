@@ -150,8 +150,7 @@ public class Apk extends AndroidPackage {
         ShellConfig shellConfig = ShellConfig.getInstance();
         String appName = ApkManifestEditor.getApplicationName(androidManifestFile);
 
-        appName = appName == null ? "" : appName;
-        appName = appName.startsWith(".") ? appName.substring(1) : appName;
+        appName = resolveManifestClassName(appName);
 
         shellConfig.setApplicationName(appName);
     }
@@ -163,7 +162,7 @@ public class Apk extends AndroidPackage {
 
         String acfName = ApkManifestEditor.getAppComponentFactory(androidManifestFile);
 
-        acfName = acfName == null ? "" : acfName;
+        acfName = resolveManifestClassName(acfName);
 
         shellConfig.setAppComponentFactoryName(acfName);
     }
@@ -223,11 +222,15 @@ public class Apk extends AndroidPackage {
          *======================================*/
         apk.writeConfig(apkMainProcessPath, encKey);
 
-        apk.buildPackage(apkFile.getAbsolutePath(), apkMainProcessPath, FileUtils.getUserDir());
+        boolean buildSuccess = apk.buildPackage(apkFile.getAbsolutePath(), apkMainProcessPath, FileUtils.getUserDir());
 
         File apkMainProcessFile = new File(apkMainProcessPath);
         if (apkMainProcessFile.exists()) {
             FileUtils.deleteRecurse(apkMainProcessFile);
+        }
+        if (!buildSuccess) {
+            throw new IllegalStateException("Signing the protected package failed. "
+                    + "The unsigned package was kept for manual signing.");
         }
         LogUtils.info("All done.");
     }

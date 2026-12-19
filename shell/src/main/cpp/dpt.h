@@ -27,8 +27,7 @@
 #include "common/obfuscate.h"
 #include "dpt_crypto.h"
 #include "dpt_hook.h"
-#include "dex/MultiDexCode.h"
-#include "dex/CodeItem.h"
+#include "dex/CodeItemStore.h"
 
 #include "reflect/dalvik_system_BaseDexClassLoader.h"
 #include "reflect/dalvik_system_DexPathList.h"

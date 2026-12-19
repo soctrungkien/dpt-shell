@@ -27,7 +27,7 @@ std::vector<uint8_t> aes_cbc_decrypt(const uint8_t *key,
 #define DPT_CIPHER_TWEAK_BITCODE 0x626974636F646531ULL
 #define DPT_CIPHER_TWEAK_CODE_ITEM 0x9A3C5E7B1D2F4068ULL
 
-extern uint8_t DPT_UNKNOWN_DATA[];
+extern uint8_t g_key_data[];
 
 std::vector<uint8_t> get_unmasked_so_key();
 

@@ -45,9 +45,9 @@ std::string find_so_path(const char *so_name) {
     FILE *fp = fopen(maps_path, "r");
 
 #ifdef __LP64__
-    const char* maps_line_fmt = AY_OBFUSCATE("%*llx-%*llx %*s %*llx %*s %*s %s");
+    const char* maps_line_fmt = AY_OBFUSCATE("%*llx-%*llx %*s %*llx %*s %*s %511s");
 #else
-    const char *maps_line_fmt = AY_OBFUSCATE("%*x-%*x %*s %*x %*s %*s %s");
+    const char *maps_line_fmt = AY_OBFUSCATE("%*x-%*x %*s %*x %*s %*s %511s");
 #endif
 
     const char *want_base = path_basename(so_name);
@@ -63,7 +63,7 @@ std::string find_so_path(const char *so_name) {
             if (read_line++ >= MAX_READ_LINE) {
                 break;
             }
-            char item_name[256] = {0};
+            char item_name[512] = {0};
 
             int ret = sscanf(line, maps_line_fmt, item_name);
 
@@ -151,13 +151,18 @@ bool isMemReadable(const void *addr, size_t len) {
 static int separate_dex_number(std::string &str) {
     int sum = 0;
     int mul = 1;
-    for (auto it = str.cend(); it >= str.cbegin(); it--) {
-        if (isdigit(*it)) {
-            int number = *it - '0';
+    bool seen_digit = false;
+    for (size_t i = str.size(); i > 0; i--) {
+        unsigned char c = static_cast<unsigned char>(str[i - 1]);
+        if (isdigit(c)) {
+            seen_digit = true;
+            int number = c - '0';
             sum += (number * mul);
             mul *= 10;
         } else {
-            if (sum != 0) break;
+            if (seen_digit) {
+                break;
+            }
         }
     }
     return sum;
@@ -191,8 +196,14 @@ int parse_dex_number(std::string &location) {
     return num;
 }
 
-void parseClassName(const char *src, char *dest) {
-    for (int i = 0; *(src + i) != '\0'; i++) {
+void parseClassName(const char *src, char *dest, size_t dest_size) {
+    if (src == nullptr || dest == nullptr || dest_size == 0) {
+        return;
+    }
+    dest[0] = '\0';
+    size_t i = 0;
+    for (; src[i] != '\0' && i + 1 < dest_size; i++) {
+        dest[i + 1] = '\0';
         if (*(src + i) == '.') {
             dest[i] = '/';
         } else {
@@ -379,21 +390,50 @@ std::string getDataDir(JNIEnv *env) {
     reflect::android_app_ActivityThread activityThread(env);
     jobject mBoundApplicationObj = activityThread.getBoundApplication();
 
-    reflect::android_app_ActivityThread::AppBindData appBindData(env, mBoundApplicationObj);
-    jobject appInfoObj = appBindData.getAppInfo();
+    if (mBoundApplicationObj != nullptr) {
+        reflect::android_app_ActivityThread::AppBindData appBindData(env, mBoundApplicationObj);
+        jobject appInfoObj = appBindData.getAppInfo();
 
-    reflect::android_content_pm_ApplicationInfo applicationInfo(env, appInfoObj);
-    auto dataDir = applicationInfo.getDataDir();
+        if (appInfoObj != nullptr) {
+            reflect::android_content_pm_ApplicationInfo applicationInfo(env, appInfoObj);
+            auto dataDir = applicationInfo.getDataDir();
 
-    const char *dataDirChs = env->GetStringUTFChars(dataDir, nullptr);
+            // app_process 进程里这条反射链可能返回 null，
+            // 直接把 null 传给 GetStringUTFChars 是未定义行为（ART 上 abort）。
+            if (dataDir != nullptr) {
+                const char *dataDirChs = env->GetStringUTFChars(dataDir, nullptr);
+                if (dataDirChs != nullptr) {
+                    DLOGD("data dir: %s", dataDirChs);
+                    std::string dataDirStr{dataDirChs};
+                    env->ReleaseStringUTFChars(dataDir, dataDirChs);
+                    return dataDirStr;
+                }
+            }
+        }
+    }
+    env->ExceptionClear();
 
-    DLOGD("data dir: %s", dataDirChs);
+    // app_process 拉起的进程（Shizuku / libsu 的 user service、root、adb shell）
+    // 没有正常的 bound application。按包名找已存在的数据目录；当前 uid 不可访问时
+    // 调用方会跳过解压，而不是拿空路径拼出 "/code_cache/..." 后崩溃。
+    const std::string &packageName = g_shell_config.app_package_name;
+    if (!packageName.empty()) {
+        const char *const formats[] = {
+                "/data/user/0/%s",
+                "/data/data/%s",
+        };
+        for (const char *format : formats) {
+            char candidate[256] = {0};
+            snprintf(candidate, ARRAY_LENGTH(candidate), format, packageName.c_str());
+            if (access(candidate, F_OK) == 0) {
+                DLOGW("data dir from package name fallback: %s", candidate);
+                return std::string(candidate);
+            }
+        }
+    }
 
-    auto dataDirStr = std::string{dataDirChs};
-
-    env->ReleaseStringUTFChars(dataDir, dataDirChs);
-
-    return dataDirStr;
+    DLOGW("cannot resolve data dir for package '%s'", packageName.c_str());
+    return std::string();
 }
 
 jstring getSourceDirExport(JNIEnv *env, jclass __unused) {
@@ -403,11 +443,19 @@ jstring getSourceDirExport(JNIEnv *env, jclass __unused) {
 
 void getCompressedDexesPath(JNIEnv *env, char *outDexZipPath, size_t max_len) {
     std::string dataDir = getDataDir(env);
+    if (dataDir.empty()) {
+        if (max_len > 0) outDexZipPath[0] = '\0';
+        return;
+    }
     snprintf(outDexZipPath, max_len, "%s/%s/%s", dataDir.c_str(), CACHE_DIR, DEXES_ZIP_NAME);
 }
 
 void getCodeCachePath(JNIEnv *env, char *outCodeCachePath, size_t max_len) {
     std::string dataDir = getDataDir(env);
+    if (dataDir.empty()) {
+        if (max_len > 0) outCodeCachePath[0] = '\0';
+        return;
+    }
     snprintf(outCodeCachePath, max_len, "%s/%s/", dataDir.c_str(), CACHE_DIR);
 }
 
@@ -474,6 +522,13 @@ DPT_ENCRYPT void extractDexesInNeeded(JNIEnv *env, void *package_addr, size_t pa
 
     char codeCachePathChs[256] = {0};
     getCodeCachePath(env, codeCachePathChs, ARRAY_LENGTH(codeCachePathChs));
+
+    // app_process 进程（Shizuku / root / adb）可能拿不到应用数据目录：
+    // 此时跳过解压，真正的应用进程会完成解压。
+    if (compressedDexesPathChs[0] == '\0' || codeCachePathChs[0] == '\0') {
+        DLOGW("data dir is unavailable, skip extracting dexes");
+        return;
+    }
 
     if (access(codeCachePathChs, F_OK) == 0) {
         if (access(compressedDexesPathChs, F_OK) != 0) {
@@ -741,9 +796,9 @@ DPT_ENCRYPT int find_in_maps(int count, ...) {
     int found = 0;
 
 #ifdef __LP64__
-    const char* maps_line_fmt = AY_OBFUSCATE("%*llx-%*llx %*s %*llx %*s %*s %s");
+    const char* maps_line_fmt = AY_OBFUSCATE("%*llx-%*llx %*s %*llx %*s %*s %511s");
 #else
-    const char *maps_line_fmt = AY_OBFUSCATE("%*x-%*x %*s %*x %*s %*s %s");
+    const char *maps_line_fmt = AY_OBFUSCATE("%*x-%*x %*s %*x %*s %*s %511s");
 #endif
 
     if (fp != nullptr) {
@@ -754,7 +809,7 @@ DPT_ENCRYPT int find_in_maps(int count, ...) {
             if (read_line++ >= MAX_READ_LINE) {
                 break;
             }
-            char item_name[128] = {0};
+            char item_name[512] = {0};
 
             int ret = sscanf(line, maps_line_fmt, item_name);
 

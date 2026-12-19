@@ -95,7 +95,7 @@ std::vector<uint8_t> get_unmasked_so_key() {
     for (size_t i = 0; i < 16; i++) {
         uint32_t m = (0x5A ^ (static_cast<uint32_t>(i) * 37)) ^ ((i % 2 == 0) ? 0x9C : 0x3F);
         m = (((m << 3) & 0xFF) | ((m & 0xFF) >> 5)) ^ 0x7B;
-        real_key[i] = DPT_UNKNOWN_DATA[i] ^ static_cast<uint8_t>(m & 0xFF);
+        real_key[i] = g_key_data[i] ^ static_cast<uint8_t>(m & 0xFF);
     }
     return real_key;
 }

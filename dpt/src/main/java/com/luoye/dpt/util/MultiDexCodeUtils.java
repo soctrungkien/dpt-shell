@@ -1,136 +1,105 @@
 package com.luoye.dpt.util;
 
 import com.luoye.dpt.config.Const;
-import com.luoye.dpt.model.DexCode;
 import com.luoye.dpt.model.Instruction;
-import com.luoye.dpt.model.MultiDexCode;
+import com.luoye.dpt.proto.CodeItemsProto.CodeItemStore;
+import com.luoye.dpt.proto.CodeItemsProto.DexCode;
+import com.luoye.dpt.proto.CodeItemsProto.MethodCode;
 
-import java.io.ByteArrayOutputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 
 /**
+ * Serializes the protected method metadata (method_id -> code_off) as protobuf.
+ * The schema is defined in src/main/proto/code_items.proto.
+ *
  * @author luoyesiqiu
  */
 public class MultiDexCodeUtils {
 
     private static final int CODE_ITEM_NONCE_SIZE = 16;
 
-    public static MultiDexCode makeMultiDexCode(Map<Integer, List<Instruction>> multiDexInsns) {
-        int fileOffset = 0;
-        MultiDexCode multiDexCode = new MultiDexCode();
-        multiDexCode.setVersion(Const.MULTI_DEX_CODE_VERSION);
-        fileOffset += 2;
-        multiDexCode.setDexCount((short) multiDexInsns.size());
-        fileOffset += 2;
-        List<Integer> dexCodeIndex = new ArrayList<>();
-        multiDexCode.setDexCodesIndex(dexCodeIndex);
-        fileOffset += 4 * multiDexInsns.size();
+    public static CodeItemStore makeMultiDexCode(Map<Integer, List<Instruction>> multiDexInsns) {
+        CodeItemStore.Builder store = CodeItemStore.newBuilder()
+                .setVersion(Const.MULTI_DEX_CODE_VERSION);
 
-        List<DexCode> dexCodeList = new ArrayList<>();
-        List<Integer> insnsIndexList = new ArrayList<>();
-        Iterator<Map.Entry<Integer, List<Instruction>>> iterator = multiDexInsns.entrySet()
-                                                                                .iterator();
-        while (iterator.hasNext()) {
-            List<Instruction> insns = iterator.next().getValue();
+        // Keep the output deterministic regardless of worker thread completion order.
+        Map<Integer, List<Instruction>> sorted = new TreeMap<>(multiDexInsns);
+        for (Map.Entry<Integer, List<Instruction>> entry : sorted.entrySet()) {
+            List<Instruction> insns = entry.getValue();
             if (insns == null) {
                 continue;
             }
-            dexCodeIndex.add(fileOffset);
-            DexCode dexCode = new DexCode();
-
-            dexCode.setMethodCount((short) insns.size());
-            fileOffset += 2;
-            dexCode.setInsns(insns);
-
-            insnsIndexList.add(fileOffset);
-
-            dexCode.setInsnsIndex(insnsIndexList);
-
+            DexCode.Builder dexCode = DexCode.newBuilder()
+                    .setDexNo(entry.getKey());
             for (Instruction ins : insns) {
-                fileOffset += 4; //Instruction.methodIndex
-                fileOffset += 4; //Instruction.instructionDataSize
-                fileOffset += ins.getInstructionsData().length; //Instruction.instructionsData
+                dexCode.addMethods(MethodCode.newBuilder()
+                        .setMethodId(ins.getMethodIndex())
+                        .setCodeOff(ins.getCodeOff())
+                        .build());
             }
-
-            dexCodeList.add(dexCode);
+            store.addDexes(dexCode.build());
         }
+        return store.build();
+    }
 
-        multiDexCode.setDexCodes(dexCodeList);
-
-        return multiDexCode;
+    public static Map<Integer, List<Instruction>> parseMultiDexCode(byte[] data) throws IOException {
+        CodeItemStore store = CodeItemStore.parseFrom(data);
+        Map<Integer, List<Instruction>> result = new TreeMap<>();
+        for (DexCode dexCode : store.getDexesList()) {
+            List<Instruction> instructions = new ArrayList<>(dexCode.getMethodsCount());
+            for (MethodCode method : dexCode.getMethodsList()) {
+                Instruction instruction = new Instruction();
+                instruction.setMethodIndex(method.getMethodId());
+                instruction.setCodeOff(method.getCodeOff());
+                instructions.add(instruction);
+            }
+            result.put(dexCode.getDexNo(), instructions);
+        }
+        return result;
     }
 
     /**
-     * Serialize MultiDexCode struct to a little-endian byte array.
+     * Write MultiDexCode protobuf payload to file
      */
-    public static byte[] makeMultiDexCodeBytes(MultiDexCode multiDexCode) {
-        if (multiDexCode.getDexCodes() == null || multiDexCode.getDexCodes().isEmpty()) {
-            return null;
-        }
-        try (ByteArrayOutputStream out = new ByteArrayOutputStream()) {
-            //Write file version
-            out.write(Endian.makeLittleEndian(multiDexCode.getVersion()));
-            //Write dex count
-            out.write(Endian.makeLittleEndian(multiDexCode.getDexCount()));
-
-            //Write to the location of each dex in the file
-            for (Integer dexCodesIndex : multiDexCode.getDexCodesIndex()) {
-                out.write(Endian.makeLittleEndian(dexCodesIndex));
-            }
-            //Write data for each dex
-            for (DexCode dexCode : multiDexCode.getDexCodes()) {
-                List<Instruction> insns = dexCode.getInsns();
-
-                //The number of functions that are written to a single dex
-                out.write(Endian.makeLittleEndian(dexCode.getMethodCount()));
-                for (Instruction instruction : insns) {
-                    out.write(Endian.makeLittleEndian(instruction.getMethodIndex()));
-                    out.write(Endian.makeLittleEndian(instruction.getInstructionDataSize()));
-                    out.write(instruction.getInstructionsData());
-                }
-            }
-
-            return out.toByteArray();
-        } catch (IOException e) {
-            e.printStackTrace();
-            return null;
-        }
-    }
-
-    /**
-     * Write MultiDexCode struct to file
-     */
-    public static void writeMultiDexCode(String out, MultiDexCode multiDexCode) {
-        byte[] data = makeMultiDexCodeBytes(multiDexCode);
-        if (data == null) {
+    public static void writeMultiDexCode(String out, Map<Integer, List<Instruction>> multiDexInsns) {
+        CodeItemStore store = makeMultiDexCode(multiDexInsns);
+        if (store.getDexesCount() == 0) {
             return;
         }
-        IoUtils.writeFile(out, data);
+        try (FileOutputStream outputStream = new FileOutputStream(out)) {
+            store.writeTo(outputStream);
+        } catch (IOException e) {
+            e.printStackTrace();
+        }
     }
 
     /**
-     * Encrypt the whole code-item file:
-     *   [16-byte random nonce][DptCipher ciphertext]
+     * Encrypt and write the code-item metadata:
+     *   [16-byte random nonce][DptCipher ciphertext of the protobuf payload]
      *
      * The cipher key is derived per file with HMAC-SHA256(configKey, nonce), so
-     * the file layout (version, dex count, method indexes and sizes) is no
-     * longer exposed in plaintext. Native side derives the same subkey.
+     * the file layout (version, dex count, method ids and code offsets) is no
+     * longer exposed in plaintext. The native side derives the same subkey.
      */
-    public static void writeEncryptedMultiDexCode(String out, MultiDexCode multiDexCode, byte[] key) {
-        byte[] plain = makeMultiDexCodeBytes(multiDexCode);
-        if (plain == null) {
+    public static void writeEncryptedMultiDexCode(String out,
+                                                  Map<Integer, List<Instruction>> multiDexInsns,
+                                                  byte[] key) {
+        CodeItemStore store = makeMultiDexCode(multiDexInsns);
+        if (store.getDexesCount() == 0) {
             return;
         }
         if (key == null || key.length == 0) {
             throw new IllegalArgumentException("code item key is empty");
         }
 
+        byte[] plain = store.toByteArray();
         byte[] nonce = new byte[CODE_ITEM_NONCE_SIZE];
         new SecureRandom().nextBytes(nonce);
 

@@ -10,7 +10,6 @@ import com.luoye.dpt.config.ShellConfig;
 import com.luoye.dpt.dex.JunkCodeGenerator;
 import com.luoye.dpt.elf.ReadElf;
 import com.luoye.dpt.model.Instruction;
-import com.luoye.dpt.model.MultiDexCode;
 import com.luoye.dpt.task.ThreadPool;
 import com.luoye.dpt.util.CryptoUtils;
 import com.luoye.dpt.util.DexUtils;
@@ -22,6 +21,7 @@ import com.luoye.dpt.util.IoUtils;
 import com.luoye.dpt.util.KeyUtils;
 import com.luoye.dpt.util.LogUtils;
 import com.luoye.dpt.util.MultiDexCodeUtils;
+import com.luoye.dpt.util.SoKeyUtils;
 import com.luoye.dpt.util.StringUtils;
 import com.luoye.dpt.util.ZipUtils;
 
@@ -275,6 +275,32 @@ public abstract class AndroidPackage {
 
     public void setPackageName(String packageName) {
         this.packageName = packageName;
+    }
+
+    /**
+     * Resolve a class name from AndroidManifest.xml to its fully qualified
+     * form. Android allows relative names there: a leading dot means the
+     * manifest package is prepended (".MyApplication" in package
+     * "com.example" is "com.example.MyApplication"), and a name without any
+     * dot is also taken as relative to the manifest package. The shell loads
+     * the original Application and AppComponentFactory by name, so it needs
+     * the fully qualified form.
+     */
+    protected String resolveManifestClassName(String className) {
+        if (className == null || className.isEmpty()) {
+            return "";
+        }
+        String pkg = getPackageName();
+        if (pkg == null || pkg.isEmpty()) {
+            return className;
+        }
+        if (className.startsWith(".")) {
+            return pkg + className;
+        }
+        if (!className.contains(".")) {
+            return pkg + "." + className;
+        }
+        return className;
     }
 
     public void setDumpCode(boolean dumpCode) {
@@ -594,7 +620,7 @@ public abstract class AndroidPackage {
                     continue;
                 }
                 encryptSoFile(soFile, rc4Key);
-                writeSoFileCryptKey(soFile, rc4Key);
+                SoKeyUtils.writeKey(soFile, rc4Key);
             }
         }
 
@@ -621,31 +647,6 @@ public abstract class AndroidPackage {
                     IoUtils.writeFile(soFile.getAbsolutePath(),enc,sectionHeader.getOffset());
                 }
             }
-        }
-        catch (Exception e) {
-            e.printStackTrace();
-        }
-    }
-
-    private void writeSoFileCryptKey(File soFile, byte[] rc4key) {
-        try (ReadElf readElf = new ReadElf(soFile)) {
-            ReadElf.Symbol symbol = readElf.getDynamicSymbol(Const.RC4_KEY_SYMBOL);
-            if(symbol == null) {
-                LogUtils.warn("cannot find symbol in %s, no need write key", soFile.getName());
-                return;
-            }
-            else {
-                LogUtils.info("find symbol(%s) in %s", HexUtils.toHexString(symbol.value), soFile.getName());
-            }
-            long value = symbol.value;
-            int shndx = symbol.shndx;
-            List<ReadElf.SectionHeader> sectionHeaders = readElf.getSectionHeaders();
-            ReadElf.SectionHeader sectionHeader = sectionHeaders.get(shndx);
-            long symbolDataOffset = sectionHeader.getOffset() + value - sectionHeader.getAddr();
-            LogUtils.info("write symbol data to %s(%s)", soFile.getName(), HexUtils.toHexString(symbolDataOffset));
-
-            byte[] maskedKey = KeyUtils.maskKey(rc4key);
-            IoUtils.writeFile(soFile.getAbsolutePath(),maskedKey,symbolDataOffset);
         }
         catch (Exception e) {
             e.printStackTrace();
@@ -691,7 +692,7 @@ public abstract class AndroidPackage {
 
     public void processDexFiles(String packageDir, String dexCodeSavePath, byte[] soKey) {
         List<File> dexFiles = getDexFiles(getDexDir(packageDir));
-        Map<Integer,List<Instruction>> instructionMap = new HashMap<>();
+        Map<Integer,List<Instruction>> instructionMap = new java.util.concurrent.ConcurrentHashMap<>();
         String appNameNew = Const.KEY_CODE_ITEM_STORE_NAME;
         String dataOutputPath = dexCodeSavePath + File.separator + appNameNew;
 
@@ -716,7 +717,20 @@ public abstract class AndroidPackage {
                 try {
                     DexUtils.injectInvokeMethod(dexFile.getAbsolutePath(),
                             injectedDexFile.getAbsolutePath(),
-                            shellConfig.getJniClassNameSig()
+                            shellConfig.getJniClassNameSig(),
+                            // With keep-classes, classes matched by the rules are moved to
+                            // the keep dex unextracted, and keep-in-place (Compose) classes
+                            // stay in the main dex. Both may load before the shell is ready
+                            // (for example a Shizuku UserService kept via the rules file,
+                            // which starts in a process where the shell was never loaded),
+                            // so never inject the reflective call that resolves JniBridge
+                            // into them. Their method bodies are intact, so they do not
+                            // need the clinit trigger; extracted classes they call still
+                            // carry their own injected clinit.
+                            isKeepClasses()
+                                    ? type -> DexUtils.isKeepInPlace(type)
+                                            || ProtectRules.getInstance().matchRules(type)
+                                    : null
                     );
 
                     dexFile.delete();
@@ -727,13 +741,7 @@ public abstract class AndroidPackage {
                     injectedDexFile.delete();
                 }
 
-                if(isKeepClasses() && DexUtils.dexContainsKeepInPlace(dexFile)) {
-                    // Skip split entirely for dexes containing keep-in-place classes (e.g. Compose):
-                    // the re-partition would break Compose's cross-dex interface linking and cause IncompatibleClassChangeError.
-                    // The dex still goes through extractAllMethods (rule-matched classes are skipped as usual); it is just not split.
-                    LogUtils.info("Skip split for dex with keep-in-place classes (e.g. Compose): %s", dexFile.getName());
-                }
-                else if(isKeepClasses()) {
+                if(isKeepClasses()) {
                     File keepDex = new File(getKeepDexTempDir(packageDir).getAbsolutePath() + File.separator + dexFile.getName());
                     File splitDex = new File(dexFile.getAbsolutePath() + "_split.dex");
 
@@ -756,8 +764,7 @@ public abstract class AndroidPackage {
                 String extractedDexName = dexFile.getName().endsWith(".dex") ? dexFile.getName().replaceAll("\\.dex$", "_extracted.dat") : "_extracted.dat";
                 File extractedDexFile = new File(dexFile.getParent(), extractedDexName);
 
-                boolean obfuscate = !isSmaller();
-                List<Instruction> ret = DexUtils.extractAllMethods(dexFile, extractedDexFile, getPackageName(), isDumpCode(), obfuscate);
+                List<Instruction> ret = DexUtils.extractAllMethods(dexFile, extractedDexFile, getPackageName(), isDumpCode());
                 instructionMap.put(dexNo, ret);
 
                 File dexFileRightHashes = new File(dexFile.getParent(), FileUtils.getNewFileSuffix(dexFile.getName(),"dat"));
@@ -797,9 +804,7 @@ public abstract class AndroidPackage {
         if(isKeepClasses()) {
             LogUtils.info("Keep classes: %d, total classes: %d", keepClassesCount.get(), totalClassesCount.get());
         }
-        MultiDexCode multiDexCode = MultiDexCodeUtils.makeMultiDexCode(instructionMap);
-
-        MultiDexCodeUtils.writeEncryptedMultiDexCode(dataOutputPath, multiDexCode,
+        MultiDexCodeUtils.writeEncryptedMultiDexCode(dataOutputPath, instructionMap,
                 shellConfig.getInsnsCryptKey());
 
     }
@@ -816,7 +821,7 @@ public abstract class AndroidPackage {
         return dexFiles;
     }
 
-    protected void buildPackage(String originPackagePath, String unpackFilePath, String savePath) {
+    protected boolean buildPackage(String originPackagePath, String unpackFilePath, String savePath) {
         String outputPath = getOutputPath();
         File outputPathFile;
         String outputDir;
@@ -917,13 +922,28 @@ public abstract class AndroidPackage {
 
         LogUtils.info("unsign package file: %s, exists: %s", willSignPackageFile.getAbsolutePath(), willSignPackageFile.exists());
 
-        String resultPath = signedPackageFile.exists() ? signedPackageFile.getAbsolutePath() : willSignPackageFile.getAbsolutePath();
+        boolean signFailed = isSign() && (!signResult || !signedPackageFile.isFile() || signedPackageFile.length() == 0);
+        if (signFailed) {
+            // The signer may leave an empty or partial output file behind.
+            // Never report it as the protected package: remove it and keep
+            // the unsigned package so it can be signed manually.
+            if (signedPackageFile.exists()) {
+                signedPackageFile.delete();
+            }
+            LogUtils.error("sign package failed!");
+            LogUtils.error("unsigned package file kept for manual signing: "
+                    + willSignPackageFile.getAbsolutePath());
+        }
 
-        if (signResult && willSignPackageFile.exists()) {
+        String resultPath = !signFailed && signedPackageFile.exists()
+                ? signedPackageFile.getAbsolutePath()
+                : willSignPackageFile.getAbsolutePath();
+
+        if (signResult && !signFailed && willSignPackageFile.exists()) {
             willSignPackageFile.delete();
         }
 
-        if(signResult) {
+        if(signResult && !signFailed) {
             LogUtils.info("signed package file: " + signedPackageFile.getAbsolutePath());
         }
 
@@ -942,7 +962,10 @@ public abstract class AndroidPackage {
         if (keyStoreFile.exists()) {
             keyStoreFile.delete();
         }
-        LogUtils.info("protected package output path: " + resultPath + "\n");
+        if (!signFailed) {
+            LogUtils.info("protected package output path: " + resultPath + "\n");
+        }
+        return !signFailed;
     }
 
     private boolean signPackageDebug(String packagePath, String keyStorePath, String signedPackagePath) {

@@ -17,26 +17,13 @@ static jobject g_realApplicationInstance = nullptr;
 static jclass g_realApplicationClass = nullptr;
 
 std::optional<std::vector<uint8_t>> g_codeItemFileData;
-std::unordered_map<int,std::vector<data::CodeItem *> *> dexMap;
+data::CodeItemStore g_codeItemStore;
 
 DPT_DATA_SECTION uint8_t DATA_SECTION_BITCODE[] = ".bitcode";
 DPT_DATA_SECTION uint8_t DATA_SECTION_RO_DATA[] = ".rodata";
-KEEP_SYMBOL DPT_DATA_SECTION uint8_t DPT_UNKNOWN_DATA[] = "1234567890abcdef";
+DPT_KEY_SECTION uint8_t g_key_data[] = "1234567890abcdef";
 
 ShellConfig g_shell_config;
-
-static JNINativeMethod gMethods[] = {
-        {"craoc", "(Ljava/lang/String;)V",                               (void *) callRealApplicationOnCreate},
-        {"ia",    "()V", (void *) init_app},
-        {"gap",   "()Ljava/lang/String;",         (void *) getSourceDirExport},
-        {"gdp",   "()Ljava/lang/String;",         (void *) getCompressedDexesPathExport},
-        {"rcf",   "()Ljava/lang/String;",         (void *) readAppComponentFactory},
-        {"rapn",   "()Ljava/lang/String;",        (void *) readApplicationName},
-        {"cbde",   "(Ljava/lang/ClassLoader;)V",  (void *) combineDexElements},
-        {"rde",   "(Ljava/lang/ClassLoader;Ljava/lang/String;)V",        (void *) removeDexElements},
-        {"ra", "(Ljava/lang/String;)Ljava/lang/Object;",                               (void *) replaceApplication},
-        {"clinit", "()V",                               (void *) clinit}
-};
 
 DPT_ENCRYPT jobjectArray makePathElements(JNIEnv* env,const char *pathChs) {
     jstring path = env->NewStringUTF(pathChs);
@@ -100,6 +87,12 @@ DPT_ENCRYPT void combineDexElement(JNIEnv* env, jclass __unused, jobject targetC
 DPT_ENCRYPT void combineDexElements(JNIEnv* env, jclass klass, jobject targetClassLoader) {
     char compressedDexesPathChs[256] = {0};
     getCompressedDexesPath(env,compressedDexesPathChs, ARRAY_LENGTH(compressedDexesPathChs));
+
+    // app_process 进程（Shizuku / root / adb）解析不出数据目录时，不拿空路径去建 File。
+    if (compressedDexesPathChs[0] == '\0') {
+        DLOGE("compressed dexes path is unavailable, skip");
+        return;
+    }
 
     combineDexElement(env, klass, targetClassLoader, compressedDexesPathChs);
 
@@ -272,9 +265,9 @@ DPT_ENCRYPT jobject getApplicationInstance(JNIEnv *env, jstring applicationClass
     if (g_realApplicationInstance == nullptr) {
         const char *applicationClassNameChs = env->GetStringUTFChars(applicationClassName, nullptr);
 
-        size_t len = strnlen(applicationClassNameChs,128) + 1;
+        size_t len = strlen(applicationClassNameChs) + 1;
         char *appNameChs = static_cast<char *>(calloc(len, 1));
-        parseClassName(applicationClassNameChs, appNameChs);
+        parseClassName(applicationClassNameChs, appNameChs, len);
 
         DLOGD("getApplicationInstance %s -> %s",applicationClassNameChs,appNameChs);
 
@@ -377,7 +370,7 @@ DPT_ENCRYPT jobject replaceApplicationOnLoadedApk(JNIEnv *env, jclass __unused, 
     const char *applicationNameChs = env->GetStringUTFChars(realApplicationClassName, nullptr);
     DLOGD("applicationName = %s", applicationNameChs);
     char realApplicationNameChs[128] = {0};
-    parseClassName(applicationNameChs, realApplicationNameChs);
+    parseClassName(applicationNameChs, realApplicationNameChs, sizeof(realApplicationNameChs));
     env->ReleaseStringUTFChars(realApplicationClassName, applicationNameChs);
 
     jstring realApplicationName = env->NewStringUTF(realApplicationNameChs);
@@ -398,11 +391,28 @@ DPT_ENCRYPT jobject replaceApplicationOnLoadedApk(JNIEnv *env, jclass __unused, 
 }
 
 
+// JNINativeMethod entry with compile-time obfuscated name and signature.
+#define DPT_JNI_METHOD(name, signature, fnPtr) \
+        { AY_OBFUSCATE(name), AY_OBFUSCATE(signature), (void *) (fnPtr) }
+
 DPT_ENCRYPT static bool registerNativeMethods(JNIEnv *env) {
     if (g_shell_config.jni_class_name.empty()) {
         DLOGF("jni class name is empty: shell config was not read");
         return JNI_FALSE;
     }
+    JNINativeMethod methods[] = {
+            DPT_JNI_METHOD("craoc", "(Ljava/lang/String;)V", callRealApplicationOnCreate),
+            DPT_JNI_METHOD("ia", "()V", init_app),
+            DPT_JNI_METHOD("gap", "()Ljava/lang/String;", getSourceDirExport),
+            DPT_JNI_METHOD("gdp", "()Ljava/lang/String;", getCompressedDexesPathExport),
+            DPT_JNI_METHOD("rcf", "()Ljava/lang/String;", readAppComponentFactory),
+            DPT_JNI_METHOD("rapn", "()Ljava/lang/String;", readApplicationName),
+            DPT_JNI_METHOD("cbde", "(Ljava/lang/ClassLoader;)V", combineDexElements),
+            DPT_JNI_METHOD("rde", "(Ljava/lang/ClassLoader;Ljava/lang/String;)V", removeDexElements),
+            DPT_JNI_METHOD("ra", "(Ljava/lang/String;)Ljava/lang/Object;", replaceApplication),
+            DPT_JNI_METHOD("clinit", "()V", clinit)
+    };
+
     jclass JniBridgeClass = env->FindClass(g_shell_config.jni_class_name.c_str());
     if(JniBridgeClass == nullptr) {
         if (env->ExceptionCheck()) {
@@ -412,7 +422,7 @@ DPT_ENCRYPT static bool registerNativeMethods(JNIEnv *env) {
         DLOGF("cannot find class: %s!", g_shell_config.jni_class_name.c_str());
         return JNI_FALSE;
     }
-    if (env->RegisterNatives(JniBridgeClass, gMethods, sizeof(gMethods) / sizeof(gMethods[0])) ==
+    if (env->RegisterNatives(JniBridgeClass, methods, ARRAY_LENGTH(methods)) ==
         0) {
         return JNI_TRUE;
     }
@@ -489,33 +499,13 @@ DPT_ENCRYPT void init_app(JNIEnv *env, jclass __unused) {
 
 DPT_ENCRYPT void readCodeItem(uint8_t *data,size_t data_len) {
 
-    if (data != nullptr && data_len >= 0) {
-        data::MultiDexCode *dexCode = data::MultiDexCode::getInst();
-
-        dexCode->init(data, data_len);
-        DLOGI("version = %d, dexCount = %d", dexCode->readVersion(),
-              dexCode->readDexCount());
-        int indexCount = 0;
-        uint32_t *dexCodeIndex = dexCode->readDexCodeIndex(&indexCount);
-        dexMap.reserve(indexCount);
-        for (int i = 0; i < indexCount; i++) {
-            DLOGI("dexCodeIndex[%d] = %d", i, *(dexCodeIndex + i));
-            uint32_t dexCodeOffset = *(dexCodeIndex + i);
-            uint16_t methodCount = dexCode->readUInt16(dexCodeOffset);
-
-            DLOGD("dexCodeOffset[%d] = %d, methodCount[%d] = %d", i, dexCodeOffset, i,
-                  methodCount);
-            auto codeItemVec = new std::vector<data::CodeItem *>(65536);
-            uint32_t codeItemIndex = dexCodeOffset + 2;
-            for (int k = 0; k < methodCount; k++) {
-                data::CodeItem *codeItem = dexCode->nextCodeItem(&codeItemIndex);
-                uint32_t methodIdx = codeItem->getMethodIdx();
-                codeItemVec->at(methodIdx) = codeItem;
-            }
-            dexMap.emplace(i, codeItemVec);
-
+    if (data != nullptr && data_len > 0) {
+        if (!g_codeItemStore.parse(data, data_len)) {
+            DLOGE("parse code item store failed");
+            return;
         }
-        DLOGD("map size = %lu", (unsigned long)dexMap.size());
+        DLOGI("version = %d, dexCount = %d", g_codeItemStore.getVersion(),
+              (int)g_codeItemStore.getDexCount());
     }
 }
 

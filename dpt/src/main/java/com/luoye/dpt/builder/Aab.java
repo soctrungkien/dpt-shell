@@ -103,8 +103,7 @@ public class Aab extends AndroidPackage {
         String androidManifestFile = getManifestFilePath(packageOutDir);
         String appName = AabManifestEditor.getApplicationName(androidManifestFile);
 
-        appName = appName == null ? "" : appName;
-        appName = appName.startsWith(".") ? appName.substring(1) : appName;
+        appName = resolveManifestClassName(appName);
 
         ShellConfig shellConfig = ShellConfig.getInstance();
         shellConfig.setApplicationName(appName);
@@ -115,7 +114,7 @@ public class Aab extends AndroidPackage {
         String androidManifestFile = getManifestFilePath(packageOutDir);
         String acfName = AabManifestEditor.getAppComponentFactory(androidManifestFile);
 
-        acfName = acfName == null ? "" : acfName;
+        acfName = resolveManifestClassName(acfName);
 
         ShellConfig shellConfig = ShellConfig.getInstance();
         shellConfig.setAppComponentFactoryName(acfName);
@@ -233,12 +232,16 @@ public class Aab extends AndroidPackage {
 
         aab.writeConfig(aabMainProcessPath, encKey);
 
-        aab.buildPackage(aabFile.getAbsolutePath(), aabMainProcessPath, FileUtils.getUserDir());
+        boolean buildSuccess = aab.buildPackage(aabFile.getAbsolutePath(), aabMainProcessPath, FileUtils.getUserDir());
 
         File apkMainProcessFile = new File(aabMainProcessPath);
 
         if (apkMainProcessFile.exists()) {
             FileUtils.deleteRecurse(apkMainProcessFile);
+        }
+        if (!buildSuccess) {
+            throw new IllegalStateException("Signing the protected package failed. "
+                    + "The unsigned package was kept for manual signing.");
         }
         LogUtils.info("All done.");
     }
