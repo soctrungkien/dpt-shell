@@ -32,9 +32,18 @@ public class ProxyApplication extends Application {
         super.onCreate();
         Log.d(TAG, "dpt onCreate");
         if (Global.sNeedCalledApplication && !TextUtils.isEmpty(realApplicationName)) {
-            Application application = getOrAttachRealApplication();
+            Application application = null;
+            try {
+                application = getOrAttachRealApplication();
+            }
+            catch (Throwable e) {
+                // Keep the cause visible in logcat: Log.e is removed by R8 in release builds.
+                e.printStackTrace();
+            }
             Global.sNeedCalledApplication = false;
-            application.onCreate();
+            if (application != null) {
+                application.onCreate();
+            }
         }
     }
     @Override
@@ -42,7 +51,12 @@ public class ProxyApplication extends Application {
         Log.d(TAG, "createPackageContext: " + realApplicationName);
         if(!TextUtils.isEmpty(realApplicationName)){
             // Providers need the application context before Android dispatches onCreate().
-            return getOrAttachRealApplication();
+            try {
+                return getOrAttachRealApplication();
+            }
+            catch (Throwable e) {
+                e.printStackTrace();
+            }
         }
         return super.createPackageContext(packageName, flags);
     }

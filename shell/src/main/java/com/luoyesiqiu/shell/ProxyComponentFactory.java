@@ -27,6 +27,19 @@ public class ProxyComponentFactory extends AppComponentFactory {
         return JniBridge.rcf();
     }
 
+    private static boolean classExists(String className, ClassLoader classLoader) {
+        if(TextUtils.isEmpty(className)) {
+            return false;
+        }
+        try {
+            Class.forName(className, false, classLoader);
+            return true;
+        }
+        catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private AppComponentFactory getTargetAppComponentFactory(ClassLoader appClassLoader){
         if(sAppComponentFactory == null){
             String targetClassName = getTargetClassName();
@@ -109,21 +122,22 @@ public class ProxyComponentFactory extends AppComponentFactory {
 
         //AppComponentFactory no specified
         if(!TextUtils.isEmpty(applicationName)) {
-            try {
-                Class.forName(applicationName, false, cl);
-            }
-            catch (ClassNotFoundException e) {
-                if(EnvUtils.getApplicationInfo() != null) {
-                    applicationName = EnvUtils.getApplicationInfo().packageName + "." + applicationName;
+            String resolvedName = applicationName;
+            if(!classExists(resolvedName, cl) && EnvUtils.getApplicationInfo() != null) {
+                String prefixedName = EnvUtils.getApplicationInfo().packageName + "." + applicationName;
+                if(classExists(prefixedName, cl)) {
+                    resolvedName = prefixedName;
                 }
             }
-            Log.d(TAG, "instantiateApplication application name specified but AppComponentFactory no specified, appName: " + applicationName);
-            return super.instantiateApplication(cl, applicationName);
+            if(classExists(resolvedName, cl)) {
+                Log.d(TAG, "instantiateApplication application name: " + resolvedName);
+                return super.instantiateApplication(cl, resolvedName);
+            }
+            // Log.* is stripped by R8 in release builds, use stderr to stay visible.
+            System.err.println(TAG + ": real application class not found: " + applicationName
+                    + ", fallback to " + className);
         }
-        else{
-            Log.d(TAG, "instantiateApplication application name and AppComponentFactory no specified");
-            return super.instantiateApplication(cl, className);
-        }
+        return super.instantiateApplication(cl, className);
     }
 
     /**

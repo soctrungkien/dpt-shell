@@ -273,6 +273,16 @@ DPT_ENCRYPT jobject getApplicationInstance(JNIEnv *env, jstring applicationClass
 
 
         jclass appClass = getRealApplicationClass(env, appNameChs);
+        if (appClass == nullptr) {
+            // FindClass failed (class missing or not visible): clear the pending
+            // exception and bail out instead of calling GetMethodID on null.
+            if (env->ExceptionCheck()) {
+                env->ExceptionClear();
+            }
+            DLOGW("cannot find real application class: %s", appNameChs);
+            free(appNameChs);
+            return nullptr;
+        }
         jmethodID _init = env->GetMethodID(appClass, "<init>", "()V");
         jobject appInstance = env->NewObject(appClass, _init);
         if (env->ExceptionCheck() || nullptr == appInstance) {
