@@ -344,8 +344,8 @@ DPT_ENCRYPT void patchClass(const char* descriptor,
         char ch = descriptor[descriptorLength - 2];
         DLOGD("Attempt patch junk class %s ,char is '%c'",descriptor,ch);
         if(isdigit(ch)) {
-            DLOGE("Find illegal call, desc: %s!", descriptor);
-            dpt_crash();
+            // Report only: do not kill the app, just skip patching this class.
+            DLOGW("Find illegal call, desc: %s!", descriptor);
             return;
         }
 
@@ -616,7 +616,9 @@ DPT_ENCRYPT ssize_t fake_write(int fd, const void *const buf, size_t count) {
             std::string hex = to_hex((uint8_t *) buf + 9, 20);
             DLOGD("dex sign: %s", hex.c_str());
             if (dpt_strncasecmp(hex.c_str(), g_shell_config.dex_sign.c_str(), 40) == 0) {
-                dpt_crash();
+                // Report only: writing the shell dex somewhere is suspicious but
+                // must not kill the process (false positives on dumps/backups).
+                DLOGW("shell dex written, sign: %s", hex.c_str());
             }
         }
     }

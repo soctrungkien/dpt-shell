@@ -38,8 +38,8 @@ DPT_ENCRYPT void junkCodeDexProtect(JNIEnv *env) {
             : g_shell_config.junk_class_name.c_str();
     jclass klass = dpt::jni::FindClass(env, className);
     if(klass == nullptr) {
+        // Report only: a missing junk class must not kill the process.
         DLOGW("junk class not found: %s", className);
-        dpt_crash();
     }
 }
 
@@ -127,8 +127,8 @@ DPT_ENCRYPT NO_INLINE void verifyLibcTextCrc() {
     DLOGD("libc .text crc file=%08x mem=%08x size=%u", crc_file, crc_mem,
           static_cast<unsigned>(shdr.sh_size));
     if (crc_file != crc_mem) {
+        // Report only: hooking frameworks on rooted devices change libc too.
         DLOGW("libc .text crc mismatch, file=%08x mem=%08x", crc_file, crc_mem);
-        dpt_crash();
     }
 }
 
@@ -141,8 +141,7 @@ DPT_ENCRYPT void detectFrida() {
 
     int frida_so_count = find_in_maps(1, frida_agent);
     if (frida_so_count > 0) {
-        DLOGD("found frida so");
-        dpt_crash();
+        DLOGW("found frida so");
     }
     int frida_thread_count = find_in_threads_list(4
             , pool_frida
@@ -151,8 +150,7 @@ DPT_ENCRYPT void detectFrida() {
             , gum_js_loop);
 
     if (frida_thread_count >= 2) {
-        DLOGD("found frida threads");
-        dpt_crash();
+        DLOGW("found frida threads");
     }
 }
 
@@ -171,9 +169,9 @@ DPT_ENCRYPT void detectDebugger() {
             int tracer_pid = 0;
             sscanf(line + strlen(tracer_key), "%d", &tracer_pid);
             if (tracer_pid != 0) {
-                DLOGD("found tracer pid: %d", tracer_pid);
+                DLOGW("found tracer pid: %d", tracer_pid);
                 fclose(fp);
-                dpt_crash();
+                return;
             }
             break;
         }
@@ -211,7 +209,7 @@ DPT_ENCRYPT void verifyAppSignature(JNIEnv *env, jobject context, const char *ex
     if(!actual.empty()) {
         if (dpt_strncasecmp(actual.c_str(), expectedSha256, 64) != 0) {
             DLOGW("signature cache verification failed, expected: %s actual: %s", expectedSha256, actual.c_str());
-            dpt_crash();
+    
         }
         return;
     }
@@ -221,7 +219,7 @@ DPT_ENCRYPT void verifyAppSignature(JNIEnv *env, jobject context, const char *ex
             AY_OBFUSCATE("()Landroid/content/pm/PackageManager;"));
     if (pm == nullptr) {
         DLOGW("getPackageManager failed");
-        dpt_crash();
+
         return;
     }
 
@@ -230,7 +228,7 @@ DPT_ENCRYPT void verifyAppSignature(JNIEnv *env, jobject context, const char *ex
             AY_OBFUSCATE("()Ljava/lang/String;"));
     if (packageName == nullptr) {
         DLOGW("getPackageName failed");
-        dpt_crash();
+
         return;
     }
 
@@ -243,7 +241,7 @@ DPT_ENCRYPT void verifyAppSignature(JNIEnv *env, jobject context, const char *ex
             packageName, flags);
     if (packageInfo == nullptr) {
         DLOGW("getPackageInfo failed");
-        dpt_crash();
+
         return;
     }
 
@@ -254,7 +252,7 @@ DPT_ENCRYPT void verifyAppSignature(JNIEnv *env, jobject context, const char *ex
                 AY_OBFUSCATE("Landroid/content/pm/SigningInfo;"));
         if (signingInfo == nullptr) {
             DLOGW("signingInfo is null");
-            dpt_crash();
+    
             return;
         }
         jobjectArray signaturesArr = (jobjectArray) dpt::jni::CallObjectMethod(env, signingInfo,
@@ -262,7 +260,7 @@ DPT_ENCRYPT void verifyAppSignature(JNIEnv *env, jobject context, const char *ex
                 AY_OBFUSCATE("()[Landroid/content/pm/Signature;"));
         if (signaturesArr == nullptr || env->GetArrayLength(signaturesArr) == 0) {
             DLOGW("getApkContentsSigners returned empty");
-            dpt_crash();
+    
             return;
         }
         jobject signature = env->GetObjectArrayElement(signaturesArr, 0);
@@ -274,7 +272,7 @@ DPT_ENCRYPT void verifyAppSignature(JNIEnv *env, jobject context, const char *ex
                 AY_OBFUSCATE("[Landroid/content/pm/Signature;"));
         if (signaturesArr == nullptr || env->GetArrayLength(signaturesArr) == 0) {
             DLOGW("signatures field is empty");
-            dpt_crash();
+    
             return;
         }
         jobject signature = env->GetObjectArrayElement(signaturesArr, 0);
@@ -284,7 +282,7 @@ DPT_ENCRYPT void verifyAppSignature(JNIEnv *env, jobject context, const char *ex
 
     if (certBytes == nullptr) {
         DLOGW("certBytes is null");
-        dpt_crash();
+
         return;
     }
 
@@ -306,6 +304,6 @@ DPT_ENCRYPT void verifyAppSignature(JNIEnv *env, jobject context, const char *ex
 
     if (dpt_strncasecmp(sha256Hex, expectedSha256, 64) != 0) {
         DLOGW("signature verification failed, expected: %s actual: %s", expectedSha256, sha256Hex);
-        dpt_crash();
+
     }
 }
