@@ -443,6 +443,12 @@ DPT_ENCRYPT void init_app(JNIEnv *env, jclass __unused) {
     size_t package_size = 0;
     load_package(env, &package_addr, &package_size);
 
+    // sourceDir could not be resolved: minizip would get a null buffer.
+    if (package_addr == nullptr || package_size == 0) {
+        DLOGE("package is not available, skip init");
+        return;
+    }
+
     if(!g_codeItemFileData.has_value()) {
         auto entry_data = read_zip_file_entry(package_addr, package_size, AY_OBFUSCATE(CODE_ITEM_NAME_IN_ZIP));
         if(entry_data.has_value()) {
@@ -513,6 +519,12 @@ DPT_ENCRYPT void read_shell_config(JNIEnv *env) {
     void *package_addr = nullptr;
     size_t package_size = 0;
     load_package(env, &package_addr, &package_size);
+
+    // sourceDir could not be resolved: minizip would get a null buffer.
+    if (package_addr == nullptr || package_size == 0) {
+        DLOGE("package is not available, skip reading shell config");
+        return;
+    }
 
     auto entry = read_zip_file_entry(package_addr, package_size , AY_OBFUSCATE(SHELL_CONFIG_IN_ZIP));
     if(entry.has_value()) {
