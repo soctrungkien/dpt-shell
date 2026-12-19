@@ -12,6 +12,9 @@
 extern ShellConfig g_shell_config;
 
 DPT_ENCRYPT NO_INLINE void dpt_crash() {
+    // Visible in logcat even in release builds, so a silent process exit can be
+    // told apart from a real crash.
+    DLOGW("dpt_crash triggered, terminating process");
 #ifdef DEBUG
     abort();
 #else
@@ -35,6 +38,7 @@ DPT_ENCRYPT void junkCodeDexProtect(JNIEnv *env) {
             : g_shell_config.junk_class_name.c_str();
     jclass klass = dpt::jni::FindClass(env, className);
     if(klass == nullptr) {
+        DLOGW("junk class not found: %s", className);
         dpt_crash();
     }
 }
